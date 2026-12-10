@@ -162,17 +162,24 @@
 
   function tts(text, rate) {
     if (!synth || !text) return;
+    let u;
     try {
-      synth.cancel();
-      const u = new SpeechSynthesisUtterance(String(text));
+      u = new SpeechSynthesisUtterance(String(text));
       const v = pickVoice();
       if (v) u.voice = v;
       u.lang = (v && v.lang) || 'en-US';
       u.rate = rate || 0.9;
       u.pitch = 1;
       u.volume = 1;
-      synth.speak(u);
-    } catch (e) {}
+    } catch (e) { return; }
+    const fire = () => { try { synth.speak(u); } catch (e) {} };
+    // Chrome：cancel() 后立刻 speak() 会吞掉这一条，先停再稍等
+    if (synth.speaking || synth.pending) {
+      try { synth.cancel(); } catch (e) {}
+      setTimeout(fire, 90);
+    } else {
+      fire();
+    }
   }
 
   /* 单词发音：有真人音频先播音频，失败或没有则用系统语音合成 */
