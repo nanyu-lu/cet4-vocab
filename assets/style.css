@@ -269,6 +269,19 @@ html[data-theme="dark"] .heat i.l2 { background: #276862; }
 html[data-theme="dark"] .heat i.l3 { background: #2f8d84; }
 html[data-theme="dark"] .heat i.l4 { background: #4fd1c5; }
 
+/* 艾宾浩斯阶段分布 */
+.stage { display: flex; flex-direction: column; gap: 7px; margin-top: 4px; }
+.st-row { display: grid; grid-template-columns: 46px minmax(0, 1fr) 34px; align-items: center; gap: 9px; }
+.st-row .st-l { font-size: 11.5px; color: var(--text-3); }
+.st-row .st-bar { height: 7px; border-radius: 6px; background: var(--line); overflow: hidden; }
+.st-row .st-bar i { display: block; height: 100%; border-radius: 6px; background: linear-gradient(90deg, #8fd8d2, var(--accent)); transition: width .4s; }
+.st-row b { font-size: 11.5px; text-align: right; color: var(--text-2); font-variant-numeric: tabular-nums; }
+
+/* 单词详情 · 艾宾浩斯计划 */
+.plan { display: flex; flex-direction: column; gap: 8px; }
+.pl-row { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; color: var(--text-3); }
+.pl-row b { color: var(--text-1); font-weight: 600; text-align: right; }
+
 /* ---------- me ---------- */
 .list { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
 .li { display: flex; align-items: center; gap: 10px; padding: 13px 14px; border-bottom: 1px solid var(--line); font-size: 13.5px; }
