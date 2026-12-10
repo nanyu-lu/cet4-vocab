@@ -5,7 +5,11 @@
   const SENT = window.CET4_S || {};
   const TIERS = [100, 200, 400, 800];
   const DAY = 86400000;
+  // 艾宾浩斯间隔（天）：0→1→2→4→7→15→30→60
   const BOX_DAYS = [0, 1, 2, 4, 7, 15, 30, 60];
+  // 当日重现的间隔（毫秒），随今日已练次数递增，避免同一个词刚走又来
+  const REPEAT_GAPS = [20000, 45000, 90000, 180000, 300000, 600000];
+  const MAX_DAILY = 12; // 单个词一天最多评多少次，防止死循环
   const K = {
     tier: 'cet4:tier',
     prog: 'cet4:prog',
@@ -33,54 +37,108 @@
     tier: TIERS.includes(savedTier) ? savedTier : 100,
     prog: store.get(K.prog, {}),
     starred: new Set(store.get(K.starred, [])),
-    settings: Object.assign({ theme: 'auto', goal: 20, today: null, history: {}, streak: 0 }, store.get(K.settings, {})),
+    settings: Object.assign({
+      theme: 'auto', goal: 20, today: null, history: {}, streak: 0,
+      vagueReps: 2, forgotReps: 4
+    }, store.get(K.settings, {})),
     cur: null,
     revealed: false,
     dictCache: {}
   };
+  let pendTimer = 0;
 
   /* ---------------- helpers ---------------- */
-  const POS = { 'v.': '动', 'n.': '名', 'adj.': '形', 'adv.': '副', 'prep.': '介', 'conj.': '连', 'pron.': '代', 'num.': '数' };
+  const POS = { v: '动', n: '名', adj: '形', adv: '副', prep: '介', conj: '连', pron: '代', num: '数', art: '冠', int: '叹' };
+  // 支持 "v." / "n." 以及 "v./n." "n./adj." 这类组合词性
+  const POS_UNIT = '(?:v|n|adj|adv|prep|conj|pron|num|art|int)\\.';
+  const POS_RE = new RegExp('(' + POS_UNIT + '(?:\\s*\\/\\s*' + POS_UNIT + ')*)\\s*', 'g');
+
+  function posLabel(raw) {
+    return String(raw).split('/').map(s => {
+      const k = s.trim().replace(/\.$/, '').toLowerCase();
+      return POS[k] || k;
+    }).filter(Boolean).join('/');
+  }
 
   function parseMeaning(mean) {
+    const str = String(mean == null ? '' : mean);
     const out = [];
-    const re = /(v\.|n\.|adj\.|adv\.|prep\.|conj\.|pron\.|num\.)\s*/g;
+    POS_RE.lastIndex = 0;
     let m, last = 0, lastPos = '';
-    while ((m = re.exec(mean)) !== null) {
-      if (lastPos || last > 0) {
-        const text = mean.slice(last, m.index).trim().replace(/[；;]$/, '');
-        if (text) out.push({ pos: lastPos, text });
-      }
-      lastPos = POS[m[1]] || m[1];
-      last = re.lastIndex;
+    while ((m = POS_RE.exec(str)) !== null) {
+      const text = str.slice(last, m.index).trim().replace(/^[；;，,、\s]+/, '').replace(/[；;，,、\s]+$/, '');
+      if (text) out.push({ pos: lastPos, text });
+      lastPos = posLabel(m[1]);
+      last = POS_RE.lastIndex;
     }
-    const tail = mean.slice(last).trim();
+    const tail = str.slice(last).trim().replace(/^[；;，,、\s]+/, '');
     if (tail) out.push({ pos: lastPos, text: tail });
-    if (!out.length) out.push({ pos: '', text: mean });
+    if (!out.length) out.push({ pos: '', text: str });
     return out;
   }
 
   const pad = n => String(n).padStart(2, '0');
   const dayKey = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
+  /* 把到期时间说成人话 */
+  function fmtDue(ts) {
+    const now = Date.now();
+    if (!ts || ts <= now) return '现在';
+    const diff = ts - now;
+    if (diff < 60000) return Math.max(1, Math.round(diff / 1000)) + ' 秒后';
+    if (diff < 3600000) return Math.round(diff / 60000) + ' 分钟后';
+    if (diff < DAY) return Math.round(diff / 3600000) + ' 小时后';
+    return Math.round(diff / DAY) + ' 天后';
+  }
+
   function saveProg() { store.set(K.prog, state.prog); }
   function saveSettings() { store.set(K.settings, state.settings); }
   function saveStar() { store.set(K.starred, [...state.starred]); }
 
   function deck() { return ALL.slice(0, state.tier); }
-  function progOf(w) { return state.prog[w] || { box: 0, due: 0, seen: 0 }; }
+
+  /* 进度对象：box=艾宾浩斯阶段, due=到期时间, done=今日已练次数, left=今日还需重现次数 */
+  function progOf(w) {
+    const raw = state.prog[w];
+    const p = {
+      box: 0, due: 0, seen: 0, last: 0, day: '', done: 0, left: 0
+    };
+    if (raw) {
+      for (const k in p) if (raw[k] !== undefined) p[k] = raw[k];
+    }
+    if (p.day && p.day !== dayKey()) { p.day = dayKey(); p.done = 0; p.left = 0; }
+    return p;
+  }
+
+  const needRepeat = p => !!(p && p.day === dayKey() && (p.left || 0) > 0);
+  const cfg = () => ({
+    vague: Math.max(0, Math.min(6, state.settings.vagueReps == null ? 2 : state.settings.vagueReps)),
+    forgot: Math.max(0, Math.min(8, state.settings.forgotReps == null ? 4 : state.settings.forgotReps))
+  });
 
   function dueList() {
     const now = Date.now();
-    return deck()
-      .filter(w => { const p = state.prog[w[0]]; return !p || p.due <= now; })
-      .sort((a, b) => {
-        const pa = state.prog[a[0]], pb = state.prog[b[0]];
-        if (!pa && !pb) return 0;
-        if (!pa) return -1;
-        if (!pb) return 1;
-        return pa.due - pb.due;
-      });
+    const rows = [];
+    deck().forEach((w, i) => {
+      const p = state.prog[w[0]];
+      if (!p) { rows.push({ w, i, rep: false, due: now }); return; }
+      if ((p.due || 0) > now) return;
+      rows.push({ w, i, rep: needRepeat(p), due: p.due || 0 });
+    });
+    rows.sort((a, b) => {
+      if (a.rep !== b.rep) return a.rep ? 1 : -1;   // 当日重现的词排到本轮最后
+      if (a.due !== b.due) return a.due - b.due;
+      return a.i - b.i;
+    });
+    return rows.map(r => r.w);
+  }
+
+  /* 已到期但还没到重现时间的词（用于"稍后继续"提示） */
+  function pendingRepeats() {
+    return deck().filter(w => {
+      const p = state.prog[w[0]];
+      return needRepeat(p) && (p.due || 0) > Date.now();
+    });
   }
 
   function nextWord(after) {
@@ -190,6 +248,8 @@
       const fb = () => { if (!fellBack) { fellBack = true; tts(word, 0.86); } };
       try {
         if (audioEl) { try { audioEl.pause(); } catch (e) {} audioEl = null; }
+        // 音频优先，先掐掉可能残留的语音队列，避免"音频 + TTS"叠着响
+        if (synth) { try { synth.cancel(); } catch (e) {} }
         audioEl = new Audio(url);
         audioEl.addEventListener('error', fb, { once: true });
         const p = audioEl.play();
@@ -200,13 +260,23 @@
     tts(word, 0.86);
   }
 
+  /* 同一个词短时间内只读一次：重渲染、反复点进详情都不会重复出声 */
+  let lastSpoken = { word: '', at: 0 };
+  function speakOnce(word, url) {
+    if (!word) return;
+    const now = Date.now();
+    if (lastSpoken.word === word && now - lastSpoken.at < 2200) return;
+    lastSpoken = { word, at: now };
+    speak(word, url);
+  }
+
   /* 换词后自动朗读（评分或从词表进入时触发） */
   function autoSpeakWord() {
     if (state.settings.autoSpeak === false) return;
     const w = state.cur;
     if (!w) return;
     const dc = state.dictCache[w];
-    speak(w, dc && dc.audio ? dc.audio : null);
+    speakOnce(w, dc && dc.audio ? dc.audio : null);
   }
 
   /* ---------------- dictionary ---------------- */
@@ -281,10 +351,28 @@
     const view = $('#view');
 
     if (!word) {
+      const pend = pendingRepeats();
       wrap.innerHTML = `<div class="hero compact"><div class="hero-top"><div class="hero-tools"><button class="hero-btn" data-act="menu">⋯</button></div></div>
-        <h1 class="hero-word" style="font-size:24px">复习完成</h1>
+        <h1 class="hero-word" style="font-size:24px">${pend.length ? '稍后继续' : '复习完成'}</h1>
         <div class="hero-tag">${state.tier} 词档</div></div>`;
       const left = deck().filter(w => !state.prog[w[0]]).length;
+      if (pend.length) {
+        const nextAt = Math.min(...pend.map(w => (state.prog[w[0]] || {}).due || 0));
+        const sec = Math.max(1, Math.round((nextAt - Date.now()) / 1000));
+        view.innerHTML = `<div class="done-box">
+          <div class="big">⏳</div>
+          <h2>${pend.length} 个词正在按遗忘曲线重现</h2>
+          <p>当前这一批已经过完，还有 <b>${pend.length}</b> 个词需要今天再巩固。<br>最快 <b id="pendSec">${sec}</b> 秒后自动继续。</p>
+          <div class="row">
+            <button class="btn primary" data-act="waitrep">立即继续</button>
+            <button class="btn ghost" data-act="goto" data-route="stats">看统计</button>
+          </div>
+        </div>`;
+        clearTimeout(pendTimer);
+        pendTimer = setTimeout(() => { if (state.route === 'review') render(); }, sec * 1000 + 200);
+        $('#gradeBar').hidden = true;
+        return;
+      }
       view.innerHTML = `<div class="done-box">
         <div class="big">✓</div>
         <h2>本轮复习已清空</h2>
@@ -302,8 +390,9 @@
     const item = ALL.find(w => w[0] === word);
     const idx = ALL.indexOf(item);
     const p = progOf(word);
-    const nextStep = BOX_DAYS[Math.min(p.box + 1, 7)];
-    const vagueStep = BOX_DAYS[Math.max(0, p.box - 1)];
+    const nextBox = Math.min((p.box || 0) + 1, 7);
+    const nextDays = BOX_DAYS[nextBox];
+    const rc = cfg();
     const dc = state.dictCache[word];
 
     wrap.innerHTML = `<div class="hero">
@@ -358,8 +447,16 @@
             </div>
           </div>
           <div class="block">
+            <div class="blk-head">艾宾浩斯计划</div>
+            <div class="plan">
+              <div class="pl-row"><span>记忆阶段</span><b>第 ${Math.min(p.box || 0, 7)} 阶 / 7</b></div>
+              <div class="pl-row"><span>下次复习</span><b>${fmtDue(p.due)}</b></div>
+              <div class="pl-row"><span>今日进度</span><b>${p.day === dayKey() && p.done ? p.done + ' 遍' : '未开始'}${needRepeat(p) ? ' · 还需 ' + p.left + ' 遍' : (p.day === dayKey() && p.done ? ' · 已完成' : '')}</b></div>
+            </div>
+          </div>
+          <div class="block">
             <div class="blk-head">学习记录</div>
-            <div class="loading">复习 ${p.seen || 0} 次 · 熟练度 ${'●'.repeat(p.box || 0)}${'○'.repeat(Math.max(0, 7 - (p.box || 0)))} (${p.box || 0}/7)</div>
+            <div class="loading">累计复习 ${p.seen || 0} 次 · 熟练度 ${'●'.repeat(p.box || 0)}${'○'.repeat(Math.max(0, 7 - (p.box || 0)))} (${p.box || 0}/7)</div>
           </div>
         </div>
       </div>
@@ -368,9 +465,9 @@
     const bar = $('#gradeBar');
     bar.hidden = false;
     bar.innerHTML = `
-      <button class="grade g-ok" data-grade="known">认识<i>${nextStep ? nextStep + ' 天后' : '1 天后'}</i></button>
-      <button class="grade g-mid" data-grade="vague">模糊<i>今日${vagueStep ? ' / ' + vagueStep + ' 天后' : ''}</i></button>
-      <button class="grade g-bad" data-grade="forgot">忘记<i>今日 / 1 天后</i></button>`;
+      <button class="grade g-ok" data-grade="known">认识<i>${nextDays ? nextDays + ' 天后' : '1 天后'}</i></button>
+      <button class="grade g-mid" data-grade="vague">模糊<i>今日再 ${rc.vague} 遍</i></button>
+      <button class="grade g-bad" data-grade="forgot">忘记<i>今日再 ${rc.forgot} 遍</i></button>`;
 
     if (dc === undefined) {
       loadDict(word).then(d => {
@@ -421,20 +518,45 @@
     return list + pending;
   }
 
+  /* 评分：按艾宾浩斯推进阶段，同时安排今日内的重现遍数
+     - 认识：今日不再出现，推进到下一阶段（1/2/4/7/15/30/60 天后）
+     - 模糊：今日再过 N 遍（默认 2），阶段回退一级
+     - 忘记：今日再过 N 遍（默认 4），阶段清零
+  */
   function grade(g) {
     const word = state.cur;
     if (!word) return;
     const p = progOf(word);
     const now = Date.now();
-    if (g === 'known') { p.box = Math.min((p.box || 0) + 1, 7); p.due = now + BOX_DAYS[p.box] * DAY; }
-    else if (g === 'vague') { p.box = Math.max(0, (p.box || 0) - 1); p.due = now + 10 * 60000; }
-    else { p.box = 0; p.due = now + 60000; }
+    const rc = cfg();
+    const doneBefore = p.done || 0;
+    // 已经在今日重现循环里：只递减，不重置，保证"今日再 N 遍"能收敛
+    const inLoop = doneBefore > 0 && (p.left || 0) > 0;
+
+    p.day = dayKey();
+    p.done = doneBefore + 1;
     p.seen = (p.seen || 0) + 1;
     p.last = now;
+
+    if (g === 'known') {
+      p.box = Math.min((p.box || 0) + 1, 7);
+      p.left = 0;
+      p.due = now + BOX_DAYS[p.box] * DAY;
+    } else {
+      const reps = g === 'vague' ? rc.vague : rc.forgot;
+      p.box = g === 'vague' ? Math.max(0, (p.box || 0) - 1) : 0;
+      p.left = inLoop ? Math.max(0, (p.left || 0) - 1) : reps;
+      // 还有剩余遍数→今日内重现（间隔递增）；练完→排到明天
+      p.due = p.left > 0
+        ? now + REPEAT_GAPS[Math.min(p.done - 1, REPEAT_GAPS.length - 1)]
+        : now + DAY;
+    }
+
     state.prog[word] = p;
     saveProg();
     bumpToday();
 
+    clearTimeout(pendTimer);
     state.revealed = false;
     state.cur = nextWord(word);
     render();
@@ -493,6 +615,12 @@
     const learned = learnedCount();
     const mast = masteredCount();
     const hist = state.settings.history || {};
+    const boxes = new Array(8).fill(0);
+    deck().forEach(w => {
+      const p = state.prog[w[0]];
+      if (p) boxes[Math.min(Math.max(p.box || 0, 0), 7)]++;
+    });
+    const maxBox = Math.max(1, ...boxes);
     const cells = [];
     const d = new Date();
     d.setDate(d.getDate() - 27);
@@ -520,6 +648,13 @@
         }).join('')}
       </div>
       <div class="block" style="padding-left:0;padding-right:0;border-bottom:0">
+        <div class="blk-head">艾宾浩斯阶段分布</div>
+        <div class="stage">
+          ${boxes.map((n, i) => `<div class="st-row"><span class="st-l">第 ${i} 阶</span><div class="st-bar"><i style="width:${(n / maxBox * 100).toFixed(1)}%"></i></div><b>${n}</b></div>`).join('')}
+        </div>
+        <div class="hint">阶段越高记得越牢，下次复习间隔越长（1 / 2 / 4 / 7 / 15 / 30 / 60 天）。今日仍需重现 ${pendingRepeats().length} 词。</div>
+      </div>
+      <div class="block" style="padding-left:0;padding-right:0;border-bottom:0">
         <div class="blk-head">最近 28 天</div>
         <div class="heat">${cells.join('')}</div>
         <div class="hint">颜色越深表示当天复习量越大。数据保存在本机浏览器。</div>
@@ -542,6 +677,16 @@
         <div class="li">每日目标
           <span class="lv">
             ${[10, 20, 30, 50].map(g => `<button class="tpill${s.goal === g ? ' on' : ''}" data-act="goal" data-goal="${g}" style="margin-left:4px">${g}</button>`).join('')}
+          </span>
+        </div>
+        <div class="li">模糊 · 今日再练
+          <span class="lv">
+            ${[1, 2, 3, 4].map(n => `<button class="tpill${(s.vagueReps == null ? 2 : s.vagueReps) === n ? ' on' : ''}" data-act="reps" data-kind="vague" data-n="${n}" style="margin-left:4px">${n} 遍</button>`).join('')}
+          </span>
+        </div>
+        <div class="li">忘记 · 今日再练
+          <span class="lv">
+            ${[2, 4, 6, 8].map(n => `<button class="tpill${(s.forgotReps == null ? 4 : s.forgotReps) === n ? ' on' : ''}" data-act="reps" data-kind="forgot" data-n="${n}" style="margin-left:4px">${n} 遍</button>`).join('')}
           </span>
         </div>
         <div class="li">外观
@@ -567,6 +712,7 @@
       <p class="hint">
         词表：按历年 CET-4 真题语料整理，800 词分四档递进（100 / 200 / 400 / 800，后一档包含前一档全部单词），词频星级为相对参考值。<br>
         每个单词都内置一句例句与中文翻译，离线可用；换词时自动朗读该单词。<br>
+        <b>艾宾浩斯复习</b>：认识 → 今日不再出现，间隔按 1 / 2 / 4 / 7 / 15 / 30 / 60 天递增；模糊 / 忘记 → 当日还要再练 N 遍（上面可调），练满后才排到明天。<br>
         音标与真人录音来自公开词典接口 dictionaryapi.dev（需联网），联网失败时自动改用系统语音朗读，不影响复习。<br>
         所有学习记录仅保存在本机浏览器，不上传任何服务器。
       </p>
@@ -673,6 +819,29 @@
         saveSettings();
         renderMe();
         break;
+      case 'reps': {
+        const kind = t.dataset.kind;
+        const n = Number(t.dataset.n);
+        if (kind === 'vague') state.settings.vagueReps = n;
+        else if (kind === 'forgot') state.settings.forgotReps = n;
+        saveSettings();
+        renderMe();
+        break;
+      }
+      case 'waitrep': {
+        // 跳过等待，把待重现的词立即放回队列
+        pendingRepeats().forEach(w => {
+          const p = state.prog[w[0]];
+          if (p) p.due = Date.now();
+        });
+        saveProg();
+        clearTimeout(pendTimer);
+        state.cur = null;
+        state.revealed = false;
+        render();
+        autoSpeakWord();
+        break;
+      }
       case 'theme':
         state.settings.theme = t.dataset.theme;
         saveSettings();
@@ -767,4 +936,10 @@
   }
   applyTheme();
   go((location.hash || '#review').slice(1));
+
+  /* 调试/自检用，不影响正常使用 */
+  window.__cet4 = {
+    parseMeaning, posLabel, progOf, dueList, pendingRepeats, needRepeat, cfg, grade,
+    state, dayKey, BOX_DAYS, render, deck, nextWord, autoSpeakWord, speakOnce, speak, tts
+  };
 })();
