@@ -406,7 +406,7 @@ html[data-theme="dark"] .heat i.l4 { background: #4fd1c5; }
   .phone[data-route="review"] .recall,
   .phone[data-route="review"] .done-box { height: auto; flex: 1 1 auto; }
   /* 内容少于卡片高度时垂直居中，超出时正常从顶部滚动 */
-  .phone[data-route="review"] .rev-cols { margin-top: auto; width: 100%; }
+  .phone[data-route="review"] .rev-cols { margin-top: auto; width: 100%; flex: 0 0 auto; }
   .phone[data-route="review"] .kbd-hint {
     display: block; margin-top: 10px; margin-bottom: auto; padding-top: 0;
     text-align: center; font-size: 11.5px; color: var(--text-3); letter-spacing: .02em;
