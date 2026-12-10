@@ -2,6 +2,7 @@
   'use strict';
 
   const ALL = window.CET4 || [];
+  const SENT = window.CET4_S || {};
   const TIERS = [100, 200, 400, 800];
   const DAY = 86400000;
   const BOX_DAYS = [0, 1, 2, 4, 7, 15, 30, 60];
@@ -131,26 +132,74 @@
 
   /* ---------------- speech ---------------- */
   let audioEl = null;
+  let voices = [];
+  const synth = window.speechSynthesis || null;
+
+  function loadVoices() {
+    if (!synth) return;
+    try { voices = synth.getVoices() || []; } catch (e) { voices = []; }
+  }
+  loadVoices();
+  if (synth) {
+    try { synth.addEventListener('voiceschanged', loadVoices); }
+    catch (e) { synth.onvoiceschanged = loadVoices; }
+    setTimeout(loadVoices, 300);
+    setTimeout(loadVoices, 1200);
+  }
+
+  function pickVoice() {
+    if (!voices.length) loadVoices();
+    const en = voices.filter(v => /^en[-_]/i.test(v.lang || ''));
+    if (!en.length) return null;
+    const prefer = ['Samantha', 'Google US English', 'Microsoft Aria', 'Microsoft Jenny',
+      'Microsoft Zira', 'Microsoft Guy', 'Karen', 'Daniel', 'Alex'];
+    for (const p of prefer) {
+      const hit = en.find(v => v.name && v.name.indexOf(p) >= 0);
+      if (hit) return hit;
+    }
+    return en.find(v => /[-_]US/i.test(v.lang)) || en[0];
+  }
+
+  function tts(text, rate) {
+    if (!synth || !text) return;
+    try {
+      synth.cancel();
+      const u = new SpeechSynthesisUtterance(String(text));
+      const v = pickVoice();
+      if (v) u.voice = v;
+      u.lang = (v && v.lang) || 'en-US';
+      u.rate = rate || 0.9;
+      u.pitch = 1;
+      u.volume = 1;
+      synth.speak(u);
+    } catch (e) {}
+  }
+
+  /* 单词发音：有真人音频先播音频，失败或没有则用系统语音合成 */
   function speak(word, url) {
+    if (!word) return;
     if (url) {
+      let fellBack = false;
+      const fb = () => { if (!fellBack) { fellBack = true; tts(word, 0.86); } };
       try {
-        if (audioEl) audioEl.pause();
+        if (audioEl) { try { audioEl.pause(); } catch (e) {} audioEl = null; }
         audioEl = new Audio(url);
-        audioEl.play().catch(() => tts(word));
+        audioEl.addEventListener('error', fb, { once: true });
+        const p = audioEl.play();
+        if (p && p.catch) p.catch(fb);
         return;
       } catch (e) {}
     }
-    tts(word);
+    tts(word, 0.86);
   }
-  function tts(word) {
-    if (!('speechSynthesis' in window)) return;
-    try {
-      speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(word);
-      u.lang = 'en-US';
-      u.rate = 0.88;
-      speechSynthesis.speak(u);
-    } catch (e) {}
+
+  /* 换词后自动朗读（评分或从词表进入时触发） */
+  function autoSpeakWord() {
+    if (state.settings.autoSpeak === false) return;
+    const w = state.cur;
+    if (!w) return;
+    const dc = state.dictCache[w];
+    speak(w, dc && dc.audio ? dc.audio : null);
   }
 
   /* ---------------- dictionary ---------------- */
@@ -258,7 +307,7 @@
       <h1 class="hero-word">${esc(word)}</h1>
       <div class="hero-sub">
         <span class="flag">美</span>
-        <span class="phon" id="phon">${dc && dc.phon ? esc(dc.phon) : '[点击喇叭发音]'}</span>
+        <span class="phon" id="phon">${dc && dc.phon ? esc(dc.phon) : '点喇叭听发音'}</span>
         <button class="spk" data-act="speak">🔊</button>
       </div>
       <div class="hero-tag">第 ${idx + 1} / ${state.tier} 词 · 词频 ${'★'.repeat(item[2])}${'☆'.repeat(5 - item[2])} · 待复习 ${dueList().length} 词</div>
@@ -290,9 +339,8 @@
             </div>
           </div>` : ''}
           <div class="block" id="blockEx">
-            <div class="blk-head">例句</div>
-            <div id="exBody">${dc === undefined ? '<div class="loading">正在获取例句…</div>'
-              : (dc && dc.examples.length ? renderExamples(dc.examples, word) : '<div class="loading">该词暂无在线例句</div>')}</div>
+            <div class="blk-head">例句<span class="blk-act">点 🔊 跟读</span></div>
+            <div id="exBody">${renderExBody(word, dc)}</div>
           </div>
         </div>
         <div class="rev-side">
@@ -322,17 +370,48 @@
         if (state.cur !== word || !state.revealed) return;
         if (d && d.phon) { const el = $('#phon'); if (el) el.textContent = d.phon; }
         const body = $('#exBody');
-        if (body) body.innerHTML = (d && d.examples.length) ? renderExamples(d.examples, word) : '<div class="loading">该词暂无在线例句</div>';
+        if (body) body.innerHTML = renderExBody(word, d || null);
       });
     }
   }
 
-  function renderExamples(list, word) {
+  function highlight(text, word) {
     const re = new RegExp('\\b(' + word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\w*)\\b', 'gi');
-    return `<div class="ex-list">${list.map(ex =>
-      `<div class="ex-item"><div class="ex-en">${esc(ex).replace(re, '<b>$1</b>')}</div>
-       <button class="ex-spk" data-act="speak" data-text="${esc(ex)}">🔊</button></div>`
-    ).join('')}</div>`;
+    return esc(text).replace(re, '<b>$1</b>');
+  }
+
+  /* 每个词都自带例句（data/s*.js），联网词典仅作补充 */
+  function exampleItems(word, dc) {
+    const out = [];
+    const local = SENT[word];
+    if (local) out.push({ en: local[0], zh: local[1] || '' });
+    const more = (dc && dc.examples) || [];
+    for (const s of more) {
+      if (out.length >= 3) break;
+      if (!s) continue;
+      if (out.some(it => it.en.toLowerCase() === String(s).toLowerCase())) continue;
+      out.push({ en: String(s), zh: '' });
+    }
+    return out;
+  }
+
+  function renderExItem(it, word) {
+    return `<div class="ex-item">
+      <div class="ex-main">
+        <div class="ex-en">${highlight(it.en, word)}</div>
+        ${it.zh ? `<div class="ex-zh">${esc(it.zh)}</div>` : ''}
+      </div>
+      <button class="ex-spk" data-act="speak" data-text="${esc(it.en)}" title="朗读例句">🔊</button>
+    </div>`;
+  }
+
+  function renderExBody(word, dc) {
+    const items = exampleItems(word, dc);
+    const list = items.length
+      ? `<div class="ex-list">${items.map(it => renderExItem(it, word)).join('')}</div>`
+      : '<div class="loading">该词暂无例句</div>';
+    const pending = dc === undefined ? '<div class="loading" style="margin-top:8px">正在联网补充更多例句…</div>' : '';
+    return list + pending;
   }
 
   function grade(g) {
@@ -352,6 +431,7 @@
     state.revealed = false;
     state.cur = nextWord(word);
     render();
+    autoSpeakWord();
   }
 
   /* ---------------- render: words ---------------- */
@@ -463,6 +543,12 @@
               `<button class="tpill${s.theme === v ? ' on' : ''}" data-act="theme" data-theme="${v}" style="margin-left:4px">${n}</button>`).join('')}
           </span>
         </div>
+        <div class="li">换词自动发音
+          <span class="lv">
+            <button class="tpill${s.autoSpeak !== false ? ' on' : ''}" data-act="autospeak" data-on="1" style="margin-left:4px">开启</button>
+            <button class="tpill${s.autoSpeak === false ? ' on' : ''}" data-act="autospeak" data-on="0" style="margin-left:4px">关闭</button>
+          </span>
+        </div>
       </div>
 
       <div class="list" style="margin-top:14px">
@@ -473,7 +559,8 @@
 
       <p class="hint">
         词表：按历年 CET-4 真题语料整理，800 词分四档递进（100 / 200 / 400 / 800，后一档包含前一档全部单词），词频星级为相对参考值。<br>
-        音标与例句来自公开词典接口 dictionaryapi.dev（需联网），获取失败不影响复习。<br>
+        每个单词都内置一句例句与中文翻译，离线可用；换词时自动朗读该单词。<br>
+        音标与真人录音来自公开词典接口 dictionaryapi.dev（需联网），联网失败时自动改用系统语音朗读，不影响复习。<br>
         所有学习记录仅保存在本机浏览器，不上传任何服务器。
       </p>
     </div>`;
@@ -550,9 +637,8 @@
         if (txt) { tts(txt); break; }
         const dc = word ? state.dictCache[word] : null;
         speak(word, dc && dc.audio);
-        if (word && state.dictCache[word] === undefined) {
-          loadDict(word).then(d => { if (d && d.audio) speak(word, d.audio); });
-        }
+        // 后台补齐音标/真人音频，供下一次点击使用，避免连读两遍
+        if (word && state.dictCache[word] === undefined) loadDict(word);
         break;
       }
       case 'star': {
@@ -586,12 +672,18 @@
         applyTheme();
         renderMe();
         break;
+      case 'autospeak':
+        state.settings.autoSpeak = t.dataset.on === '1';
+        saveSettings();
+        renderMe();
+        break;
       case 'open': {
         const w = t.dataset.word;
         if (!w) break;
         state.cur = w;
         state.revealed = false;
         go('review');
+        autoSpeakWord();
         break;
       }
       case 'goto':
