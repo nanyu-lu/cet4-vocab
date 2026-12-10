@@ -1,0 +1,653 @@
+(() => {
+  'use strict';
+
+  const ALL = window.CET4 || [];
+  const TIERS = [100, 200, 400, 800];
+  const DAY = 86400000;
+  const BOX_DAYS = [0, 1, 2, 4, 7, 15, 30, 60];
+  const K = {
+    tier: 'cet4:tier',
+    prog: 'cet4:prog',
+    starred: 'cet4:starred',
+    settings: 'cet4:settings',
+    dict: 'cet4:dict:'
+  };
+
+  const store = {
+    get(k, d) {
+      try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); }
+      catch (e) { return d; }
+    },
+    set(k, v) {
+      try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {}
+    }
+  };
+
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const $ = s => document.querySelector(s);
+
+  const savedTier = store.get(K.tier, 100);
+  const state = {
+    route: 'review',
+    tier: TIERS.includes(savedTier) ? savedTier : 100,
+    prog: store.get(K.prog, {}),
+    starred: new Set(store.get(K.starred, [])),
+    settings: Object.assign({ theme: 'auto', goal: 20, today: null, history: {}, streak: 0 }, store.get(K.settings, {})),
+    cur: null,
+    revealed: false,
+    dictCache: {}
+  };
+
+  /* ---------------- helpers ---------------- */
+  const POS = { 'v.': '动', 'n.': '名', 'adj.': '形', 'adv.': '副', 'prep.': '介', 'conj.': '连', 'pron.': '代', 'num.': '数' };
+
+  function parseMeaning(mean) {
+    const out = [];
+    const re = /(v\.|n\.|adj\.|adv\.|prep\.|conj\.|pron\.|num\.)\s*/g;
+    let m, last = 0, lastPos = '';
+    while ((m = re.exec(mean)) !== null) {
+      if (lastPos || last > 0) {
+        const text = mean.slice(last, m.index).trim().replace(/[；;]$/, '');
+        if (text) out.push({ pos: lastPos, text });
+      }
+      lastPos = POS[m[1]] || m[1];
+      last = re.lastIndex;
+    }
+    const tail = mean.slice(last).trim();
+    if (tail) out.push({ pos: lastPos, text: tail });
+    if (!out.length) out.push({ pos: '', text: mean });
+    return out;
+  }
+
+  const pad = n => String(n).padStart(2, '0');
+  const dayKey = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
+  function saveProg() { store.set(K.prog, state.prog); }
+  function saveSettings() { store.set(K.settings, state.settings); }
+  function saveStar() { store.set(K.starred, [...state.starred]); }
+
+  function deck() { return ALL.slice(0, state.tier); }
+  function progOf(w) { return state.prog[w] || { box: 0, due: 0, seen: 0 }; }
+
+  function dueList() {
+    const now = Date.now();
+    return deck()
+      .filter(w => { const p = state.prog[w[0]]; return !p || p.due <= now; })
+      .sort((a, b) => {
+        const pa = state.prog[a[0]], pb = state.prog[b[0]];
+        if (!pa && !pb) return 0;
+        if (!pa) return -1;
+        if (!pb) return 1;
+        return pa.due - pb.due;
+      });
+  }
+
+  function nextWord(after) {
+    const list = dueList().filter(w => w[0] !== after);
+    return list.length ? list[0][0] : null;
+  }
+
+  function todayCount() {
+    const t = state.settings.today;
+    return t && t.date === dayKey() ? t.count : 0;
+  }
+
+  function bumpToday() {
+    const k = dayKey();
+    if (!state.settings.today || state.settings.today.date !== k) state.settings.today = { date: k, count: 0 };
+    state.settings.today.count++;
+    state.settings.history = state.settings.history || {};
+    state.settings.history[k] = (state.settings.history[k] || 0) + 1;
+    state.settings.streak = computeStreak();
+    saveSettings();
+  }
+
+  function computeStreak() {
+    const h = state.settings.history || {};
+    let n = 0;
+    const d = new Date();
+    if (!h[dayKey(d)]) d.setDate(d.getDate() - 1);
+    for (let i = 0; i < 400; i++) {
+      if ((h[dayKey(d)] || 0) > 0) { n++; d.setDate(d.getDate() - 1); }
+      else break;
+    }
+    return n;
+  }
+
+  const learnedCount = () => Object.keys(state.prog).length;
+  const masteredCount = () => Object.values(state.prog).filter(p => (p.box || 0) >= 3).length;
+
+  /* ---------------- theme ---------------- */
+  function applyTheme() {
+    const t = state.settings.theme || 'auto';
+    const dark = t === 'dark' || (t === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', dark ? '#103331' : '#7fc8cb');
+  }
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+    if (state.settings.theme === 'auto') applyTheme();
+  });
+
+  /* ---------------- speech ---------------- */
+  let audioEl = null;
+  function speak(word, url) {
+    if (url) {
+      try {
+        if (audioEl) audioEl.pause();
+        audioEl = new Audio(url);
+        audioEl.play().catch(() => tts(word));
+        return;
+      } catch (e) {}
+    }
+    tts(word);
+  }
+  function tts(word) {
+    if (!('speechSynthesis' in window)) return;
+    try {
+      speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(word);
+      u.lang = 'en-US';
+      u.rate = 0.88;
+      speechSynthesis.speak(u);
+    } catch (e) {}
+  }
+
+  /* ---------------- dictionary ---------------- */
+  async function loadDict(word) {
+    if (state.dictCache[word] !== undefined) return state.dictCache[word];
+    const cached = store.get(K.dict + word, null);
+    if (cached) { state.dictCache[word] = cached; return cached; }
+    state.dictCache[word] = null;
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 4500);
+      const res = await fetch('https://api.dictionaryapi.dev/api/v2/entries/en/' + encodeURIComponent(word), { signal: ctrl.signal });
+      clearTimeout(timer);
+      if (!res.ok) throw new Error('http ' + res.status);
+      const json = await res.json();
+      const e = Array.isArray(json) ? json[0] : null;
+      if (!e) throw new Error('empty');
+      const phon = e.phonetic || ((e.phonetics || []).map(p => p.text).filter(Boolean)[0] || '');
+      const audio = (e.phonetics || []).map(p => p.audio).filter(Boolean)[0] || '';
+      const examples = [];
+      for (const m of e.meanings || []) {
+        for (const d of m.definitions || []) {
+          if (d.example && examples.length < 3) examples.push(d.example);
+        }
+      }
+      const out = { phon, audio, examples };
+      state.dictCache[word] = out;
+      store.set(K.dict + word, out);
+      return out;
+    } catch (err) {
+      state.dictCache[word] = null;
+      return null;
+    }
+  }
+
+  /* ---------------- render: shell ---------------- */
+  function renderTabbar() {
+    document.querySelectorAll('.tabbar button').forEach(b => {
+      b.classList.toggle('active', b.dataset.route === state.route);
+    });
+    const due = dueList().length;
+    const dot = $('#dotReview');
+    dot.hidden = due === 0;
+    dot.textContent = due > 99 ? '99+' : due;
+  }
+
+  function topbar(title, sub) {
+    return `<div class="topbar"><h1>${esc(title)}</h1><span class="tb-sub">${esc(sub || '')}</span></div>`;
+  }
+
+  /* ---------------- render: review ---------------- */
+  function currentWord() {
+    if (state.cur && ALL.some(w => w[0] === state.cur) && deck().some(w => w[0] === state.cur)) return state.cur;
+    const first = dueList()[0];
+    return first ? first[0] : null;
+  }
+
+  function renderReview() {
+    const word = currentWord();
+    const wrap = $('#heroWrap');
+    const view = $('#view');
+
+    if (!word) {
+      wrap.innerHTML = `<div class="hero compact"><div class="hero-top"><div class="hero-tools"><button class="hero-btn" data-act="menu">⋯</button></div></div>
+        <h1 class="hero-word" style="font-size:24px">复习完成</h1>
+        <div class="hero-tag">${state.tier} 词档</div></div>`;
+      const left = deck().filter(w => !state.prog[w[0]]).length;
+      view.innerHTML = `<div class="done-box">
+        <div class="big">✓</div>
+        <h2>本轮复习已清空</h2>
+        <p>今日已复习 ${todayCount()} 词 · 连续 ${state.settings.streak || 0} 天<br>当前 ${state.tier} 词档还有 ${left} 个词未开始</p>
+        <div class="row">
+          <button class="btn primary" data-act="addbatch">加练 20 词</button>
+          <button class="btn ghost" data-act="goto" data-route="stats">看统计</button>
+        </div>
+      </div>`;
+      $('#gradeBar').hidden = true;
+      return;
+    }
+
+    state.cur = word;
+    const item = ALL.find(w => w[0] === word);
+    const idx = ALL.indexOf(item);
+    const p = progOf(word);
+    const nextStep = BOX_DAYS[Math.min(p.box + 1, 7)];
+    const vagueStep = BOX_DAYS[Math.max(0, p.box - 1)];
+    const dc = state.dictCache[word];
+
+    wrap.innerHTML = `<div class="hero">
+      <div class="hero-top">
+        <button class="hero-btn" data-act="star" title="收藏">${state.starred.has(word) ? '★' : '☆'}</button>
+        <div class="hero-tools"><button class="hero-btn" data-act="menu" title="更多">⋯</button></div>
+      </div>
+      <h1 class="hero-word">${esc(word)}</h1>
+      <div class="hero-sub">
+        <span class="flag">美</span>
+        <span class="phon" id="phon">${dc && dc.phon ? esc(dc.phon) : '[点击喇叭发音]'}</span>
+        <button class="spk" data-act="speak">🔊</button>
+      </div>
+      <div class="hero-tag">第 ${idx + 1} / ${state.tier} 词 · 词频 ${'★'.repeat(item[2])}${'☆'.repeat(5 - item[2])} · 待复习 ${dueList().length} 词</div>
+    </div>`;
+
+    if (!state.revealed) {
+      view.innerHTML = `<div class="recall" data-act="reveal">
+        <div class="r1">请回忆单词发音和释义</div>
+        <div class="r2">点击屏幕显示答案</div>
+      </div>`;
+      $('#gradeBar').hidden = true;
+      return;
+    }
+
+    const defs = parseMeaning(item[1]);
+    const first = defs[0];
+
+    view.innerHTML = `
+      <div class="mrow">
+        <span class="pos">${esc(first.pos || '释')}</span>
+        <div class="mtext">${esc(first.text)}</div>
+      </div>
+      ${defs.length > 1 ? `<div class="block">
+        <div class="blk-head">全部释义</div>
+        <div class="def-list">
+          ${defs.map(d => `<div class="def-item"><span class="p">${esc(d.pos || '·')}</span><span class="t">${esc(d.text)}</span></div>`).join('')}
+        </div>
+      </div>` : ''}
+      <div class="block" id="blockEx">
+        <div class="blk-head">例句</div>
+        <div id="exBody">${dc === undefined ? '<div class="loading">正在获取例句…</div>'
+          : (dc && dc.examples.length ? renderExamples(dc.examples, word) : '<div class="loading">该词暂无在线例句</div>')}</div>
+      </div>
+      <div class="block">
+        <div class="blk-head">所处词库</div>
+        <div class="tier-pills">
+          ${TIERS.map(t => `<button class="tpill${t === state.tier ? ' on' : ''}" data-act="tier" data-tier="${t}">${t} 词${idx < t ? ' · 已收录' : ''}</button>`).join('')}
+        </div>
+      </div>
+      <div class="block">
+        <div class="blk-head">学习记录</div>
+        <div class="loading">复习 ${p.seen || 0} 次 · 熟练度 ${'●'.repeat(p.box || 0)}${'○'.repeat(Math.max(0, 7 - (p.box || 0)))} (${p.box || 0}/7)</div>
+      </div>`;
+
+    const bar = $('#gradeBar');
+    bar.hidden = false;
+    bar.innerHTML = `
+      <button class="grade g-ok" data-grade="known">认识<i>${nextStep ? nextStep + ' 天后' : '1 天后'}</i></button>
+      <button class="grade g-mid" data-grade="vague">模糊<i>今日${vagueStep ? ' / ' + vagueStep + ' 天后' : ''}</i></button>
+      <button class="grade g-bad" data-grade="forgot">忘记<i>今日 / 1 天后</i></button>`;
+
+    if (dc === undefined) {
+      loadDict(word).then(d => {
+        if (state.cur !== word || !state.revealed) return;
+        if (d && d.phon) { const el = $('#phon'); if (el) el.textContent = d.phon; }
+        const body = $('#exBody');
+        if (body) body.innerHTML = (d && d.examples.length) ? renderExamples(d.examples, word) : '<div class="loading">该词暂无在线例句</div>';
+      });
+    }
+  }
+
+  function renderExamples(list, word) {
+    const re = new RegExp('\\b(' + word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\w*)\\b', 'gi');
+    return `<div class="ex-list">${list.map(ex =>
+      `<div class="ex-item"><div class="ex-en">${esc(ex).replace(re, '<b>$1</b>')}</div>
+       <button class="ex-spk" data-act="speak" data-text="${esc(ex)}">🔊</button></div>`
+    ).join('')}</div>`;
+  }
+
+  function grade(g) {
+    const word = state.cur;
+    if (!word) return;
+    const p = progOf(word);
+    const now = Date.now();
+    if (g === 'known') { p.box = Math.min((p.box || 0) + 1, 7); p.due = now + BOX_DAYS[p.box] * DAY; }
+    else if (g === 'vague') { p.box = Math.max(0, (p.box || 0) - 1); p.due = now + 10 * 60000; }
+    else { p.box = 0; p.due = now + 60000; }
+    p.seen = (p.seen || 0) + 1;
+    p.last = now;
+    state.prog[word] = p;
+    saveProg();
+    bumpToday();
+
+    state.revealed = false;
+    state.cur = nextWord(word);
+    render();
+  }
+
+  /* ---------------- render: words ---------------- */
+  function renderWords() {
+    const prev = TIERS[TIERS.indexOf(state.tier) - 1] || 0;
+    $('#heroWrap').innerHTML = topbar('选词', `${state.tier} 词档 · 已学 ${learnedCount()}`);
+    $('#gradeBar').hidden = true;
+    $('#view').innerHTML = `<div class="wrap">
+      <div class="seg">
+        ${TIERS.map(t => `<button data-act="tier" data-tier="${t}" class="${t === state.tier ? 'on' : ''}">${t}</button>`).join('')}
+      </div>
+      <input class="search" id="search" type="search" placeholder="搜索单词或中文释义…" autocomplete="off">
+      <div class="stat-line"><span id="wcount">—</span><span>${prev ? `含前 ${prev} 词 · 新增 ${state.tier - prev}` : '最高频核心词'}</span></div>
+      <div class="wlist" id="wlist"></div>
+    </div>`;
+    renderWordList();
+  }
+
+  function renderWordList() {
+    const box = $('#wlist');
+    if (!box) return;
+    const q = ($('#search') ? $('#search').value : '').trim().toLowerCase();
+    const prev = TIERS[TIERS.indexOf(state.tier) - 1] || 0;
+    const rows = deck().map((w, i) => ({ w, i })).filter(({ w }) =>
+      !q || w[0].toLowerCase().includes(q) || w[1].includes(q)
+    );
+    $('#wcount').textContent = `${rows.length} 词 · 已学 ${rows.filter(r => state.prog[r.w[0]]).length}`;
+    box.innerHTML = rows.length ? rows.map(({ w, i }) => {
+      const [word, mean] = w;
+      const p = state.prog[word];
+      const done = p && (p.box || 0) >= 3;
+      return `<div class="witem" data-act="open" data-word="${esc(word)}">
+        <span class="wi-idx">${i + 1}</span>
+        <div class="wi-main">
+          <div class="wi-word">${esc(word)}
+            ${i >= prev && prev ? '<span class="tagm new">NEW</span>' : ''}
+            ${done ? '<span class="tagm done">掌握</span>' : ''}
+          </div>
+          <div class="wi-mean">${esc(mean)}</div>
+        </div>
+        <div class="wi-act">
+          <button class="mini${state.starred.has(word) ? ' star' : ''}" data-act="star" data-word="${esc(word)}">${state.starred.has(word) ? '★' : '☆'}</button>
+        </div>
+      </div>`;
+    }).join('') : '<div class="empty">没有匹配的词</div>';
+  }
+
+  /* ---------------- render: stats ---------------- */
+  function renderStats() {
+    $('#heroWrap').innerHTML = topbar('统计', `连续 ${state.settings.streak || 0} 天`);
+    $('#gradeBar').hidden = true;
+    const learned = learnedCount();
+    const mast = masteredCount();
+    const hist = state.settings.history || {};
+    const cells = [];
+    const d = new Date();
+    d.setDate(d.getDate() - 27);
+    for (let i = 0; i < 28; i++) {
+      const n = hist[dayKey(d)] || 0;
+      const lv = n === 0 ? 0 : n < 10 ? 1 : n < 25 ? 2 : n < 50 ? 3 : 4;
+      cells.push(`<i class="${lv ? 'l' + lv : ''}" title="${dayKey(d)} · ${n} 词"></i>`);
+      d.setDate(d.getDate() + 1);
+    }
+
+    $('#view').innerHTML = `<div class="wrap">
+      <div class="cards">
+        <div class="kpi"><div class="k">已学单词</div><div class="v">${learned}<small>/ ${state.tier}</small></div></div>
+        <div class="kpi"><div class="k">掌握（熟练度≥3）</div><div class="v">${mast}</div></div>
+        <div class="kpi"><div class="k">今日复习</div><div class="v">${todayCount()}<small>/ ${state.settings.goal}</small></div></div>
+        <div class="kpi"><div class="k">待复习</div><div class="v">${dueList().length}</div></div>
+      </div>
+      <div class="block" style="padding-left:0;padding-right:0;border-bottom:0">
+        <div class="blk-head">各档位进度</div>
+        ${TIERS.map(t => {
+          const sl = ALL.slice(0, t);
+          const dn = sl.filter(w => state.prog[w[0]]).length;
+          const pct = (dn / sl.length * 100).toFixed(0);
+          return `<div class="pgrow"><div class="pgh"><span>${t} 词档</span><span>${dn} / ${sl.length} · ${pct}%</span></div><div class="pgbar"><i style="width:${pct}%"></i></div></div>`;
+        }).join('')}
+      </div>
+      <div class="block" style="padding-left:0;padding-right:0;border-bottom:0">
+        <div class="blk-head">最近 28 天</div>
+        <div class="heat">${cells.join('')}</div>
+        <div class="hint">颜色越深表示当天复习量越大。数据保存在本机浏览器。</div>
+      </div>
+    </div>`;
+  }
+
+  /* ---------------- render: me ---------------- */
+  function renderMe() {
+    $('#heroWrap').innerHTML = topbar('我的', 'v1.0');
+    $('#gradeBar').hidden = true;
+    const s = state.settings;
+    $('#view').innerHTML = `<div class="wrap">
+      <div class="list">
+        <div class="li">当前词库
+          <span class="lv">
+            ${TIERS.map(t => `<button class="tpill${t === state.tier ? ' on' : ''}" data-act="tier" data-tier="${t}" style="margin-left:4px">${t}</button>`).join('')}
+          </span>
+        </div>
+        <div class="li">每日目标
+          <span class="lv">
+            ${[10, 20, 30, 50].map(g => `<button class="tpill${s.goal === g ? ' on' : ''}" data-act="goal" data-goal="${g}" style="margin-left:4px">${g}</button>`).join('')}
+          </span>
+        </div>
+        <div class="li">外观
+          <span class="lv">
+            ${[['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']].map(([v, n]) =>
+              `<button class="tpill${s.theme === v ? ' on' : ''}" data-act="theme" data-theme="${v}" style="margin-left:4px">${n}</button>`).join('')}
+          </span>
+        </div>
+      </div>
+
+      <div class="list" style="margin-top:14px">
+        <div class="li">导出学习进度<span class="lv"><button class="act" data-act="export">导出</button></span></div>
+        <div class="li">导入学习进度<span class="lv"><button class="act" data-act="import">选择文件</button></span></div>
+        <div class="li">清空全部进度<span class="lv"><button class="act" data-act="reset" style="color:#c0392b">重置</button></span></div>
+      </div>
+
+      <p class="hint">
+        词表：按历年 CET-4 真题语料整理，800 词分四档递进（100 / 200 / 400 / 800，后一档包含前一档全部单词），词频星级为相对参考值。<br>
+        音标与例句来自公开词典接口 dictionaryapi.dev（需联网），获取失败不影响复习。<br>
+        所有学习记录仅保存在本机浏览器，不上传任何服务器。
+      </p>
+    </div>`;
+
+    if (!document.getElementById('importFile')) {
+      const inp = document.createElement('input');
+      inp.type = 'file';
+      inp.accept = '.json,application/json';
+      inp.id = 'importFile';
+      inp.style.display = 'none';
+      inp.addEventListener('change', () => {
+        const f = inp.files && inp.files[0];
+        if (!f) return;
+        const fr = new FileReader();
+        fr.onload = () => {
+          try {
+            const data = JSON.parse(String(fr.result));
+            if (data.prog && typeof data.prog === 'object') {
+              state.prog = data.prog;
+              saveProg();
+            }
+            if (Array.isArray(data.starred)) { state.starred = new Set(data.starred); saveStar(); }
+            if (data.settings) { state.settings = Object.assign(state.settings, data.settings); saveSettings(); }
+            state.cur = null;
+            state.revealed = false;
+            applyTheme();
+            render();
+          } catch (e) { alert('文件格式不正确'); }
+          inp.value = '';
+        };
+        fr.readAsText(f);
+      });
+      document.body.appendChild(inp);
+    }
+  }
+
+  /* ---------------- render root ---------------- */
+  function render() {
+    renderTabbar();
+    if (state.route === 'review') renderReview();
+    else if (state.route === 'words') renderWords();
+    else if (state.route === 'stats') renderStats();
+    else if (state.route === 'me') renderMe();
+  }
+
+  function go(route) {
+    if (!['review', 'words', 'stats', 'me'].includes(route)) route = 'review';
+    state.route = route;
+    if (location.hash !== '#' + route) history.replaceState(null, '', '#' + route);
+    $('#view').scrollTop = 0;
+    render();
+  }
+
+  /* ---------------- events ---------------- */
+  document.addEventListener('click', e => {
+    const t = e.target.closest('[data-act], [data-grade], .tabbar button');
+    if (!t) return;
+
+    if (t.classList.contains('tabbar') || t.closest('.tabbar')) {
+      const b = t.closest('.tabbar button');
+      if (b) { go(b.dataset.route); return; }
+    }
+    if (t.dataset.grade) { grade(t.dataset.grade); return; }
+
+    const act = t.dataset.act;
+    switch (act) {
+      case 'reveal':
+        state.revealed = true;
+        render();
+        break;
+      case 'speak': {
+        const word = state.cur;
+        const txt = t.dataset.text;
+        if (txt) { tts(txt); break; }
+        const dc = word ? state.dictCache[word] : null;
+        speak(word, dc && dc.audio);
+        if (word && state.dictCache[word] === undefined) {
+          loadDict(word).then(d => { if (d && d.audio) speak(word, d.audio); });
+        }
+        break;
+      }
+      case 'star': {
+        const word = t.dataset.word || state.cur;
+        if (!word) break;
+        if (state.starred.has(word)) state.starred.delete(word);
+        else state.starred.add(word);
+        saveStar();
+        if (state.route === 'review') renderReview();
+        else renderWordList();
+        break;
+      }
+      case 'tier': {
+        const nt = Number(t.dataset.tier);
+        if (!TIERS.includes(nt)) break;
+        state.tier = nt;
+        store.set(K.tier, nt);
+        state.cur = null;
+        state.revealed = false;
+        render();
+        break;
+      }
+      case 'goal':
+        state.settings.goal = Number(t.dataset.goal);
+        saveSettings();
+        renderMe();
+        break;
+      case 'theme':
+        state.settings.theme = t.dataset.theme;
+        saveSettings();
+        applyTheme();
+        renderMe();
+        break;
+      case 'open': {
+        const w = t.dataset.word;
+        if (!w) break;
+        state.cur = w;
+        state.revealed = false;
+        go('review');
+        break;
+      }
+      case 'goto':
+        go(t.dataset.route);
+        break;
+      case 'addbatch': {
+        const pool = deck().filter(w => !state.prog[w[0]] || (state.prog[w[0]].box || 0) < 3);
+        const pick = pool.slice(0, 20);
+        pick.forEach(w => {
+          const p = progOf(w[0]);
+          p.due = Date.now();
+          state.prog[w[0]] = p;
+        });
+        saveProg();
+        state.cur = null;
+        state.revealed = false;
+        render();
+        break;
+      }
+      case 'export': {
+        const data = { prog: state.prog, starred: [...state.starred], settings: state.settings, tier: state.tier, exportedAt: new Date().toISOString() };
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `cet4-progress-${dayKey()}.json`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+        break;
+      }
+      case 'import':
+        document.getElementById('importFile').click();
+        break;
+      case 'reset':
+        if (confirm('清空全部学习进度与收藏？此操作不可撤销。')) {
+          state.prog = {};
+          state.starred = new Set();
+          state.settings.today = null;
+          state.settings.history = {};
+          state.settings.streak = 0;
+          saveProg(); saveStar(); saveSettings();
+          state.cur = null;
+          state.revealed = false;
+          go('review');
+        }
+        break;
+      case 'menu':
+        alert('快捷键：空格显示答案 / 1 认识 / 2 模糊 / 3 忘记');
+        break;
+    }
+  });
+
+  document.addEventListener('input', e => {
+    if (e.target.id === 'search') renderWordList();
+  });
+
+  document.addEventListener('keydown', e => {
+    if (state.route !== 'review') return;
+    if (e.target.tagName === 'INPUT') return;
+    if (e.code === 'Space') { e.preventDefault(); if (!state.revealed) { state.revealed = true; render(); } }
+    if (!state.revealed) return;
+    if (e.key === '1') grade('known');
+    if (e.key === '2') grade('vague');
+    if (e.key === '3') grade('forgot');
+  });
+
+  window.addEventListener('hashchange', () => {
+    go((location.hash || '#review').slice(1));
+  });
+
+  /* ---------------- init ---------------- */
+  if (!ALL.length) {
+    $('#view').innerHTML = '<div class="done-box"><h2>词表加载失败</h2><p>请确认 data/ 目录下的数据文件存在。</p></div>';
+    return;
+  }
+  applyTheme();
+  go((location.hash || '#review').slice(1));
+})();
