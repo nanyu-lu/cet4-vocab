@@ -188,6 +188,8 @@
 
   /* ---------------- render: shell ---------------- */
   function renderTabbar() {
+    const phone = $('#phone');
+    if (phone) phone.dataset.route = state.route;
     document.querySelectorAll('.tabbar button').forEach(b => {
       b.classList.toggle('active', b.dataset.route === state.route);
     });
@@ -195,6 +197,15 @@
     const dot = $('#dotReview');
     dot.hidden = due === 0;
     dot.textContent = due > 99 ? '99+' : due;
+
+    const foot = $('#sideFoot');
+    if (foot) {
+      foot.innerHTML = `
+        <div class="sf-row"><span>待复习</span><b>${due}</b></div>
+        <div class="sf-row"><span>今日已复习</span><b>${todayCount()}</b></div>
+        <div class="sf-row"><span>连续打卡</span><b>${state.settings.streak || 0} 天</b></div>
+        <div class="sf-row"><span>当前词档</span><b>${state.tier} 词</b></div>`;
+    }
   }
 
   function topbar(title, sub) {
@@ -266,31 +277,38 @@
     const first = defs[0];
 
     view.innerHTML = `
-      <div class="mrow">
-        <span class="pos">${esc(first.pos || '释')}</span>
-        <div class="mtext">${esc(first.text)}</div>
-      </div>
-      ${defs.length > 1 ? `<div class="block">
-        <div class="blk-head">全部释义</div>
-        <div class="def-list">
-          ${defs.map(d => `<div class="def-item"><span class="p">${esc(d.pos || '·')}</span><span class="t">${esc(d.text)}</span></div>`).join('')}
+      <div class="rev-cols">
+        <div class="rev-main">
+          <div class="mrow">
+            <span class="pos">${esc(first.pos || '释')}</span>
+            <div class="mtext">${esc(first.text)}</div>
+          </div>
+          ${defs.length > 1 ? `<div class="block">
+            <div class="blk-head">全部释义</div>
+            <div class="def-list">
+              ${defs.map(d => `<div class="def-item"><span class="p">${esc(d.pos || '·')}</span><span class="t">${esc(d.text)}</span></div>`).join('')}
+            </div>
+          </div>` : ''}
+          <div class="block" id="blockEx">
+            <div class="blk-head">例句</div>
+            <div id="exBody">${dc === undefined ? '<div class="loading">正在获取例句…</div>'
+              : (dc && dc.examples.length ? renderExamples(dc.examples, word) : '<div class="loading">该词暂无在线例句</div>')}</div>
+          </div>
         </div>
-      </div>` : ''}
-      <div class="block" id="blockEx">
-        <div class="blk-head">例句</div>
-        <div id="exBody">${dc === undefined ? '<div class="loading">正在获取例句…</div>'
-          : (dc && dc.examples.length ? renderExamples(dc.examples, word) : '<div class="loading">该词暂无在线例句</div>')}</div>
-      </div>
-      <div class="block">
-        <div class="blk-head">所处词库</div>
-        <div class="tier-pills">
-          ${TIERS.map(t => `<button class="tpill${t === state.tier ? ' on' : ''}" data-act="tier" data-tier="${t}">${t} 词${idx < t ? ' · 已收录' : ''}</button>`).join('')}
+        <div class="rev-side">
+          <div class="block">
+            <div class="blk-head">所处词库</div>
+            <div class="tier-pills">
+              ${TIERS.map(t => `<button class="tpill${t === state.tier ? ' on' : ''}" data-act="tier" data-tier="${t}">${t} 词${idx < t ? ' · 已收录' : ''}</button>`).join('')}
+            </div>
+          </div>
+          <div class="block">
+            <div class="blk-head">学习记录</div>
+            <div class="loading">复习 ${p.seen || 0} 次 · 熟练度 ${'●'.repeat(p.box || 0)}${'○'.repeat(Math.max(0, 7 - (p.box || 0)))} (${p.box || 0}/7)</div>
+          </div>
         </div>
       </div>
-      <div class="block">
-        <div class="blk-head">学习记录</div>
-        <div class="loading">复习 ${p.seen || 0} 次 · 熟练度 ${'●'.repeat(p.box || 0)}${'○'.repeat(Math.max(0, 7 - (p.box || 0)))} (${p.box || 0}/7)</div>
-      </div>`;
+      <div class="kbd-hint">空格 揭晓答案 · 1 认识 · 2 模糊 · 3 忘记</div>`;
 
     const bar = $('#gradeBar');
     bar.hidden = false;
