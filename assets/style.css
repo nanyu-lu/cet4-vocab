@@ -43,9 +43,11 @@ html[data-theme="dark"] {
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+[hidden] { display: none !important; }
+
 html, body { margin: 0; height: 100%; }
 body {
-  background: #dfe4e9;
+  background: var(--sheet-2);
   color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -53,24 +55,30 @@ body {
 }
 html[data-theme="dark"] body { background: #05080a; }
 
+/* ================= app shell: mobile first（全屏铺满） ================= */
 .phone {
   position: relative;
-  width: 100%; max-width: 480px; height: 100dvh;
-  margin: 0 auto;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
   display: flex; flex-direction: column;
   background: var(--sheet);
   overflow: hidden;
-  box-shadow: var(--shadow);
 }
-@media (min-width: 520px) {
-  .phone { height: min(92dvh, 900px); margin-top: 4dvh; border-radius: 22px; }
+.main {
+  order: 1;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex; flex-direction: column;
+  background: var(--sheet);
 }
+.brand, .side-foot, .kbd-hint { display: none; }
 
 /* ---------- hero ---------- */
 .hero {
   background: linear-gradient(170deg, var(--hero-1), var(--hero-2));
   color: var(--hero-ink);
-  padding: 10px 14px 20px;
+  padding: max(10px, env(safe-area-inset-top)) 14px 20px;
   flex: 0 0 auto;
   transition: background .3s;
 }
@@ -100,7 +108,7 @@ html[data-theme="dark"] body { background: #05080a; }
 /* ---------- generic topbar (non-review pages) ---------- */
 .topbar {
   flex: 0 0 auto; display: flex; align-items: center; gap: 10px;
-  padding: 16px 16px 12px; border-bottom: 1px solid var(--line);
+  padding: max(16px, env(safe-area-inset-top)) 16px 12px; border-bottom: 1px solid var(--line);
   background: var(--sheet);
 }
 .topbar h1 { font-size: 17px; margin: 0; font-weight: 650; }
@@ -182,12 +190,14 @@ html[data-theme="dark"] body { background: #05080a; }
 .g-mid { background: var(--mid-bg); color: var(--mid-ink); }
 .g-bad { background: var(--bad-bg); color: var(--bad-ink); }
 
-/* ---------- tabbar ---------- */
+/* ---------- tabbar（手机：底部四格） ---------- */
 .tabbar {
-  flex: 0 0 auto; display: grid; grid-template-columns: repeat(4, 1fr);
+  order: 2;
+  flex: 0 0 auto;
   background: var(--sheet); border-top: 1px solid var(--line);
   padding: 6px 0 max(6px, env(safe-area-inset-bottom));
 }
+.navlist { display: grid; grid-template-columns: repeat(4, 1fr); }
 .tabbar button {
   position: relative; border: 0; background: transparent; cursor: pointer; font: inherit;
   color: var(--text-3); font-size: 10.5px; display: flex; flex-direction: column;
@@ -283,4 +293,195 @@ html[data-theme="dark"] .heat i.l4 { background: #4fd1c5; }
 @media (max-width: 360px) {
   .hero-word { font-size: 28px; }
   .grade { font-size: 13px; }
+}
+
+/* ================= 平板竖屏：内容居中，不超过 720 ================= */
+@media (min-width: 700px) and (max-width: 899px) {
+  .wrap { max-width: 720px; margin: 0 auto; }
+  .hero-word { font-size: 40px; }
+  .phone[data-route="review"] #view > * { max-width: 680px; margin-left: auto; margin-right: auto; }
+  .phone[data-route="review"] .mrow { border-radius: 12px; border-bottom: 0; }
+  .phone[data-route="review"] .grade-bar { grid-template-columns: repeat(3, minmax(0, 220px)); justify-content: center; gap: 12px; }
+}
+
+/* ================= 桌面 / 平板横屏：侧边栏 + 主区，铺满窗口 ================= */
+@media (min-width: 900px) {
+  .phone {
+    display: grid;
+    grid-template-columns: 252px minmax(0, 1fr);
+    height: 100vh; height: 100dvh;
+  }
+
+  /* ---- 侧边栏导航 ---- */
+  .tabbar {
+    order: 0;
+    display: flex; flex-direction: column; align-items: stretch;
+    padding: 22px 14px 18px;
+    border-top: 0; border-right: 1px solid var(--line);
+    background: var(--sheet-2);
+    overflow-y: auto;
+  }
+  .brand { display: flex; align-items: center; gap: 11px; padding: 0 8px 22px; }
+  .brand-mark {
+    width: 38px; height: 38px; border-radius: 12px; flex: 0 0 auto;
+    background: linear-gradient(160deg, var(--hero-1), var(--hero-2));
+    color: var(--hero-ink); display: grid; place-items: center;
+    font-size: 14px; font-weight: 800; letter-spacing: .03em;
+  }
+  .brand-txt { display: flex; flex-direction: column; line-height: 1.3; min-width: 0; }
+  .brand-txt strong { font-size: 14.5px; font-weight: 700; }
+  .brand-txt em { font-style: normal; font-size: 11px; color: var(--text-3); margin-top: 1px; }
+
+  .navlist { display: flex; flex-direction: column; gap: 3px; }
+  .tabbar button {
+    flex-direction: row; justify-content: flex-start; gap: 11px;
+    padding: 11px 12px; width: 100%; border-radius: 10px;
+    font-size: 13.5px; font-weight: 550;
+  }
+  .tabbar button:hover { background: rgba(15, 40, 40, .05); color: var(--text-2); }
+  .tabbar button.active { background: var(--accent-soft); color: var(--accent); }
+  html[data-theme="dark"] .tabbar button:hover { background: rgba(255, 255, 255, .06); }
+  .tabbar svg { width: 20px; height: 20px; }
+  .tabbar .dot { position: static; transform: none; margin-left: auto; }
+
+  .side-foot {
+    display: flex; flex-direction: column; gap: 8px;
+    margin-top: auto; padding: 14px 8px 0; border-top: 1px solid var(--line);
+  }
+  .side-foot .sf-row { display: flex; align-items: baseline; justify-content: space-between; font-size: 11.5px; color: var(--text-3); }
+  .side-foot .sf-row b { font-size: 12.5px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+
+  /* ---- 顶栏 + 内容列 ---- */
+  .main { min-height: 0; }
+  .topbar { padding: 20px 30px 15px; }
+  .topbar h1 { font-size: 19px; }
+  .wrap { width: 100%; max-width: 1040px; margin: 0 auto; padding: 22px 30px 44px; }
+  .view::-webkit-scrollbar { width: 10px; }
+  .view::-webkit-scrollbar-thumb { background: var(--line); border-radius: 10px; border: 3px solid var(--sheet); }
+  .view::-webkit-scrollbar-thumb:hover { background: var(--text-3); }
+
+  /* ---- 复习页：左侧大词卡 + 右侧答题卡 ---- */
+  .phone[data-route="review"] .main {
+    display: grid;
+    grid-template-columns: minmax(300px, .36fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+    grid-template-areas: "hero view" "hero grade";
+    gap: 18px;
+    padding: 18px;
+    background: var(--sheet-2);
+    overflow: hidden;
+  }
+  .phone[data-route="review"] #heroWrap { grid-area: hero; display: flex; min-height: 0; }
+  .phone[data-route="review"] #heroWrap .hero {
+    flex: 1 1 auto; min-height: 0;
+    display: flex; flex-direction: column;
+    border-radius: 20px; padding: 20px 22px 26px;
+    box-shadow: 0 18px 50px -30px rgba(9, 26, 26, .55);
+    overflow: hidden;
+  }
+  .phone[data-route="review"] .hero-top { height: 32px; }
+  .phone[data-route="review"] .hero-word {
+    font-size: clamp(34px, 3vw, 52px);
+    margin-top: auto; line-height: 1.1;
+  }
+  .phone[data-route="review"] .hero-sub { margin-top: 14px; font-size: 14px; }
+  .phone[data-route="review"] .hero-tag { margin-bottom: auto; margin-top: 14px; font-size: 11.5px; line-height: 1.6; }
+
+  .phone[data-route="review"] #view,
+  .phone[data-route="review"] #gradeBar {
+    background: var(--sheet);
+    border: 1px solid var(--line);
+  }
+  .phone[data-route="review"] #view {
+    grid-area: view; min-height: 0;
+    border-radius: 18px 18px 0 0; border-bottom: 0;
+    padding: 22px 28px 26px;
+    display: flex; flex-direction: column;
+  }
+  /* 未揭晓（无评分条）时卡片四角闭合 */
+  .phone[data-route="review"] .main:has(#gradeBar[hidden]) #view {
+    border-radius: 18px; border-bottom: 1px solid var(--line);
+  }
+  .phone[data-route="review"] #view > * { width: 100%; max-width: 780px; margin-left: auto; margin-right: auto; }
+  .phone[data-route="review"] .recall,
+  .phone[data-route="review"] .done-box { height: auto; flex: 1 1 auto; }
+  /* 内容少于卡片高度时垂直居中，超出时正常从顶部滚动 */
+  .phone[data-route="review"] .rev-cols { margin-top: auto; width: 100%; }
+  .phone[data-route="review"] .kbd-hint {
+    display: block; margin-top: 10px; margin-bottom: auto; padding-top: 0;
+    text-align: center; font-size: 11.5px; color: var(--text-3); letter-spacing: .02em;
+  }
+  .phone[data-route="review"] #gradeBar {
+    grid-area: grade;
+    border-radius: 0 0 18px 18px; border-top: 0;
+    padding: 12px 28px 16px;
+    grid-template-columns: repeat(3, minmax(0, 240px));
+    justify-content: center; gap: 12px;
+  }
+  .phone[data-route="review"] .grade { padding: 11px 8px; font-size: 14.5px; }
+  .phone[data-route="review"] .recall { min-height: 300px; height: 100%; font-size: 15px; }
+  .phone[data-route="review"] .recall .r1 { font-size: 16px; }
+  .phone[data-route="review"] .recall .r2 { font-size: 13px; margin-top: 4px; }
+  .phone[data-route="review"] .done-box { min-height: 320px; }
+  .phone[data-route="review"] .mrow { border-radius: 12px; border-bottom: 0; }
+  .phone[data-route="review"] .mrow .mtext { font-size: 16px; }
+  .phone[data-route="review"] .ex-en { font-size: 15px; }
+
+  /* ---- 统计：四列 KPI + 单行热力图 ---- */
+  .cards { grid-template-columns: repeat(4, 1fr); gap: 14px; }
+  .kpi { padding: 16px 18px; }
+  .kpi .v { font-size: 30px; }
+  .heat { grid-template-columns: repeat(28, 1fr); gap: 6px; }
+  .heat i { border-radius: 5px; max-width: 46px; }
+
+  /* ---- 我的 ---- */
+  .phone[data-route="me"] .wrap { max-width: 820px; }
+  .li { padding: 15px 18px; font-size: 14px; }
+}
+
+/* ---- 宽屏词表两列 ---- */
+@media (min-width: 1180px) {
+  .wlist { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 34px; }
+  .witem { padding: 12px 4px; }
+  .witem .wi-word { font-size: 15.5px; }
+}
+
+/* ---- 宽屏：释义/例句 与 词库/记录 双栏，充分利用横向空间 ---- */
+@media (min-width: 1200px) {
+  .phone[data-route="review"] #heroWrap { align-items: center; }
+  .phone[data-route="review"] #heroWrap .hero { flex: 0 1 auto; height: min(100%, 680px); border-radius: 24px; }
+  .phone[data-route="review"] #view > * { max-width: 1120px; }
+  .phone[data-route="review"] .rev-cols {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(280px, 360px);
+    column-gap: 40px;
+    align-items: start;
+  }
+  .phone[data-route="review"] .rev-side {
+    border-left: 1px solid var(--line);
+    padding-left: 36px;
+  }
+  .phone[data-route="review"] .rev-side .block:last-child { border-bottom: 0; }
+  .phone[data-route="review"] #blockEx .ex-en { font-size: 15.5px; line-height: 1.7; }
+}
+
+/* ---- 超宽屏：收拢版心 ---- */
+@media (min-width: 1600px) {
+  .phone[data-route="review"] .main { max-width: 1660px; width: 100%; justify-self: center; }
+  .wrap { max-width: 1240px; }
+}
+/* ================= 矮屏 / 横屏手机（放在最后，优先级最高） ================= */
+@media (max-height: 520px) and (max-width: 899px) {
+  .hero { padding-top: max(6px, env(safe-area-inset-top)); padding-bottom: 12px; }
+  .hero-word { font-size: 24px; margin-top: 2px; }
+  .hero-sub { margin-top: 4px; font-size: 12px; }
+  .hero-tag { margin-top: 5px; font-size: 10.5px; }
+  .hero-top { height: 28px; }
+  .hero-btn { width: 30px; height: 30px; font-size: 15px; }
+  .hero.compact { padding-bottom: 8px; }
+  .recall { min-height: 26vh; padding: 14px 20px; }
+  .done-box { min-height: 34vh; }
+  .grade { padding: 7px 6px; font-size: 13px; }
+  .grade-bar { padding: 7px 14px; }
+  .tabbar button { padding: 2px 0; }
 }
